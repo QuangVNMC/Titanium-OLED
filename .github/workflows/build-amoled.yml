@@ -1,0 +1,282 @@
+name: Build Titanium AMOLED
+
+# Production workflow.
+# - Every day at 06:00 UTC it checks the latest Titanium Browser release and
+#   skips the build when the GitHub Release for that version already contains
+#   both APKs.
+# - When a new version (or a partial release) is found, it builds both
+#   arm64-v8a and armeabi-v7a with ONLY the "Titanium AMOLED theme" patch from
+#   dh6k/morphe-patches and publishes/updates a GitHub Release.
+# - Manual dispatch builds both variants and publishes unless publish_release
+#   is unchecked. For test builds that never publish, use test-build-amoled.yml.
+
+on:
+  schedule:
+    # GitHub Actions cron uses UTC; this is 06:00 UTC every day.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      titanium_tag:
+        description: "Titanium release tag (blank = latest)"
+        required: false
+        type: string
+        default: ""
+      patches_release:
+        description: "dh6k/morphe-patches release tag, e.g. v1.10.0 (blank = latest)"
+        required: false
+        type: string
+        default: ""
+      morphe_desktop_version:
+        description: "Morphe Desktop version, e.g. 2.8.0 (blank = latest)"
+        required: false
+        type: string
+        default: ""
+      background:
+        description: "AMOLED background (#000000 = pure black)"
+        required: true
+        type: string
+        default: "#000000"
+      settings_background:
+        description: "Settings background (#000000 = pure black)"
+        required: true
+        type: string
+        default: "#000000"
+      surface:
+        description: "Surface / button color (#1A1A1A recommended)"
+        required: true
+        type: string
+        default: "#1A1A1A"
+      text:
+        description: "Text color"
+        required: true
+        type: string
+        default: "#e3e3e3"
+      accent:
+        description: "Accent color"
+        required: true
+        type: string
+        default: "#8ab4f8"
+      pin_material_you:
+        description: "Pin Material You dark roles to the AMOLED colors"
+        required: true
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish/update the GitHub Release after building (scheduled runs always publish)"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: titanium-amoled
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for Titanium update
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      should_build: ${{ steps.check.outputs.should_build }}
+      publish_release: ${{ steps.check.outputs.publish_release }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Resolve release and check existing build
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: jqssun/android-titanium-browser
+          RELEASE_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.titanium_tag || '' }}
+          INPUT_PUBLISH: ${{ inputs.publish_release || 'false' }}
+          VARIANTS: arm64-v8a armeabi-v7a
+        run: |
+          set -euo pipefail
+          bash ./scripts/check-update.sh
+
+      - name: Update check summary
+        shell: bash
+        run: |
+          {
+            echo "### Update check"
+            echo
+            echo "- Titanium release: \`${{ steps.check.outputs.tag }}\`"
+            echo "- Release tag: \`${{ steps.check.outputs.release_tag }}\`"
+            echo "- Should build: \`${{ steps.check.outputs.should_build }}\`"
+            echo "- Publish release: \`${{ steps.check.outputs.publish_release }}\`"
+            echo "- Reason: ${{ steps.check.outputs.reason }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build ${{ matrix.variant }}
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - arm64-v8a
+          - armeabi-v7a
+    env:
+      TITANIUM_TAG: ${{ needs.check.outputs.tag }}
+      VARIANT: ${{ matrix.variant }}
+      PATCHES_RELEASE: ${{ inputs.patches_release || '' }}
+      MORPHE_DESKTOP_VERSION: ${{ inputs.morphe_desktop_version || '' }}
+      AMOLED_BACKGROUND: ${{ inputs.background || '#000000' }}
+      AMOLED_SETTINGS_BACKGROUND: ${{ inputs.settings_background || '#000000' }}
+      AMOLED_SURFACE: ${{ inputs.surface || '#1A1A1A' }}
+      AMOLED_TEXT: ${{ inputs.text || '#e3e3e3' }}
+      AMOLED_ACCENT: ${{ inputs.accent || '#8ab4f8' }}
+      AMOLED_PIN_MATERIAL_YOU: ${{ inputs.pin_material_you }}
+      # Optional signing secrets. If KEYSTORE_BASE64 is not set, a throwaway
+      # key is generated for this run (installable, but not update-stable).
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Locate Android build-tools (apksigner, zipalign)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$BT" && -x "$BT/apksigner" && -x "$BT/zipalign" ]]; then
+            echo "APKSIGNER=$BT/apksigner" >> "$GITHUB_ENV"
+            echo "ZIPALIGN=$BT/zipalign" >> "$GITHUB_ENV"
+            echo "Using Android build-tools from $BT"
+          else
+            echo "Android build-tools not found in SDK, installing via apt"
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq apksigner zipalign
+            echo "APKSIGNER=$(command -v apksigner)" >> "$GITHUB_ENV"
+            echo "ZIPALIGN=$(command -v zipalign)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Prepare signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/keystore.jks"
+          if [[ -n "${KEYSTORE_B64:-}" ]]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
+            chmod 600 "$KS"
+            if [[ -z "${KEYSTORE_PASSWORD:-}" ]]; then
+              echo "::error::KEYSTORE_PASSWORD secret is required when KEYSTORE_BASE64 is set"
+              exit 1
+            fi
+            echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KEY_ALIAS:-titanium-amoled}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=repository secret" >> "$GITHUB_ENV"
+          else
+            PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 \
+              -storepass "$PASS" -keypass "$PASS" \
+              -alias "titanium-amoled" -keyalg RSA -keysize 4096 -validity 10000 \
+              -dname "CN=Titanium AMOLED Patched" >/dev/null 2>&1
+            chmod 600 "$KS"
+            echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=titanium-amoled" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=ephemeral key" >> "$GITHUB_ENV"
+            {
+              echo "### :warning: Ephemeral signing key"
+              echo
+              echo "No \`KEYSTORE_BASE64\` repository secret is configured, so this APK was signed with a one-off key generated for this run."
+              echo "It will install, but later builds will not install over it (signature mismatch)."
+              echo "Add the signing secrets described in \`README.md\` for a stable signature."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Patch APK with only the Titanium AMOLED theme patch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORK_DIR: ${{ runner.temp }}/amoled-work-${{ matrix.variant }}
+          DIST_DIR: ${{ github.workspace }}/dist
+          METADATA_FILE: ${{ runner.temp }}/amoled-meta-${{ matrix.variant }}.env
+        run: |
+          set -euo pipefail
+          bash ./scripts/patch-amoled.sh --metadata "$METADATA_FILE"
+          cat "$METADATA_FILE" >> "$GITHUB_ENV"
+
+      - name: Summary
+        shell: bash
+        run: |
+          {
+            echo "## Titanium AMOLED build — \`$VARIANT\`"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Titanium release | \`$TITANIUM_TAG\` |"
+            echo "| Variant | \`$VARIANT\` |"
+            echo "| Patch bundle | \`$PATCHES_TAG\` (Morphe Desktop \`$MORPHE_DESKTOP_TAG\`) |"
+            echo "| Applied patches | \`Titanium AMOLED theme\` only |"
+            echo "| Colors | bg \`$AMOLED_BACKGROUND\`, settings \`$AMOLED_SETTINGS_BACKGROUND\`, surface \`$AMOLED_SURFACE\`, text \`$AMOLED_TEXT\`, accent \`$AMOLED_ACCENT\` |"
+            echo "| Output | \`$OUTPUT_NAME\` |"
+            echo "| Signed | $SIGNED ($SIGNING_MODE) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: titanium-amoled-${{ env.TITANIUM_VERSION }}-${{ matrix.variant }}
+          path: ${{ env.OUTPUT_APK }}
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - check
+      - build
+    if: needs.check.outputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download built APKs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: titanium-amoled-*
+          path: dist
+          merge-multiple: true
+
+      - name: List APKs
+        shell: bash
+        run: ls -lh dist
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check.outputs.release_tag }}
+          name: Titanium AMOLED ${{ needs.check.outputs.version }}
+          body: |
+            Automatic release of Titanium browser AMOLED theme based on upstream version ${{ needs.check.outputs.tag }}
+
+            This APK is automatically built and patched for a AMOLED theme.
+          files: dist/*.apk
+          fail_on_unmatched_files: true
