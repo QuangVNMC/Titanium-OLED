@@ -12,8 +12,8 @@ name: Build Titanium AMOLED
 
 on:
   schedule:
-    # GitHub Actions cron uses UTC; this is 06:00 UTC every day.
-    - cron: "0 6 * * *"
+    # GitHub Actions cron uses UTC; this is 00:00 UTC every day.
+    - cron: "0 0 * * *"
   workflow_dispatch:
     inputs:
       titanium_tag:
