@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 #
 # Resolve the Titanium Browser release to build and decide whether a scheduled
-# run needs to build it. Prints/writes GitHub Actions outputs:
+# run needs to build it. New builds get a unique immutable-safe release tag
+# (titanium-amoled-v<version>-r<run_id>-<attempt>); scheduled checks look for
+# any complete release matching the version prefix. Prints/writes GitHub
+# Actions outputs:
 #   version, tag, release_tag, should_build, publish_release, reason
 #
 # Environment:
@@ -73,7 +76,14 @@ print(json.load(sys.stdin)["tag_name"])
 fi
 [[ -n "$VERSION" ]] || die "Could not resolve Titanium release version"
 
-RELEASE_TAG="titanium-amoled-v${VERSION}"
+BASE_RELEASE_TAG="titanium-amoled-v${VERSION}"
+# GitHub immutable releases permanently reserve a published release's tag name,
+# even after the release/tag is deleted. Mint a unique tag for every new build
+# and let the scheduled update check find any complete release under the version
+# prefix instead of trying to recreate a reserved tag.
+RUN_ID="${GITHUB_RUN_ID:-$(date -u +%Y%m%d%H%M%S)}"
+RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
+RELEASE_TAG="${BASE_RELEASE_TAG}-r${RUN_ID}-${RUN_ATTEMPT}"
 EXPECTED=()
 for variant in $VARIANTS; do
   EXPECTED+=("${VERSION}-${variant}-amoled.apk")
@@ -90,44 +100,90 @@ elif [[ "${INPUT_PUBLISH,,}" == "true" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Update check (scheduled runs only skip when the release is complete)
+# 3. Update check (scheduled runs only skip when a release is complete)
 # ---------------------------------------------------------------------------
 SHOULD_BUILD="true"
 REASON=""
 if [[ "$EVENT_NAME" == "schedule" ]]; then
   [[ -n "$RELEASE_REPO" ]] || die "RELEASE_REPO or GITHUB_REPOSITORY is required to check existing releases"
-  tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' EXIT
-  status="$(api_get_status "$API_URL/repos/$RELEASE_REPO/releases/tags/$RELEASE_TAG" "$tmp")"
-  case "$status" in
-    200)
-      missing="$(python3 - "$tmp" "${EXPECTED[@]}" <<'PY'
+  TMP_DIR="$(mktemp -d)"
+  trap 'rm -rf "$TMP_DIR"' EXIT
+  NDJSON="$TMP_DIR/releases.ndjson"
+  : > "$NDJSON"
+  page=1
+  while :; do
+    page_file="$TMP_DIR/page-$page.json"
+    status="$(api_get_status "$API_URL/repos/$RELEASE_REPO/releases?per_page=100&page=$page" "$page_file")"
+    case "$status" in
+      200) ;;
+      404)
+        # No releases at all yet; treat as no complete release.
+        break
+        ;;
+      *)
+        cat "$page_file" >&2 2>/dev/null || true
+        die "GitHub API returned HTTP $status listing releases in $RELEASE_REPO"
+        ;;
+    esac
+    page_len="$(python3 - "$page_file" "$NDJSON" <<'PY'
 import json
 import sys
 
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-assets = {asset["name"] for asset in data.get("assets", [])}
-missing = [name for name in sys.argv[2:] if name not in assets]
-print(",".join(missing))
+with open(sys.argv[2], "a", encoding="utf-8") as out:
+    for item in data:
+        out.write(json.dumps(item, separators=(",", ":")) + "\n")
+print(len(data))
 PY
 )"
-      if [[ -z "$missing" ]]; then
-        SHOULD_BUILD="false"
-        REASON="Release $RELEASE_TAG already contains all expected APKs (${EXPECTED[*]})"
-      else
-        REASON="Release $RELEASE_TAG exists but is missing: $missing"
-      fi
-      ;;
-    404)
-      REASON="No release $RELEASE_TAG yet"
-      ;;
-    *)
-      cat "$tmp" >&2 2>/dev/null || true
-      die "GitHub API returned HTTP $status checking $RELEASE_TAG in $RELEASE_REPO"
-      ;;
-  esac
+    if [[ "$page_len" -lt 100 ]]; then
+      break
+    fi
+    page=$((page + 1))
+    if [[ "$page" -gt 50 ]]; then
+      break
+    fi
+  done
+
+  # Find any non-draft release for this Titanium version whose tag is either the
+  # legacy exact form or the immutable-safe unique form, and has all APKs.
+  FOUND_RELEASE="$(python3 - "$NDJSON" "$BASE_RELEASE_TAG" "${EXPECTED[@]}" <<'PY'
+import json
+import sys
+
+ndjson_path = sys.argv[1]
+prefix = sys.argv[2]
+expected = set(sys.argv[3:])
+try:
+    lines = open(ndjson_path, encoding="utf-8").read().splitlines()
+except OSError:
+    lines = []
+for line in lines:
+    if not line.strip():
+        continue
+    release = json.loads(line)
+    if release.get("draft"):
+        continue
+    tag = release.get("tag_name", "")
+    if tag != prefix and not tag.startswith(prefix + "-r"):
+        continue
+    assets = {asset.get("name") for asset in release.get("assets", [])}
+    if expected.issubset(assets):
+        missing = sorted(expected - assets)
+        if not missing:
+            print(tag)
+            break
+PY
+)"
+  if [[ -n "$FOUND_RELEASE" ]]; then
+    SHOULD_BUILD="false"
+    RELEASE_TAG="$FOUND_RELEASE"
+    REASON="Release $FOUND_RELEASE already contains all expected APKs (${EXPECTED[*]})"
+  else
+    REASON="No complete release for $BASE_RELEASE_TAG; immutable-safe release tag is $RELEASE_TAG"
+  fi
 else
-  REASON="Manual workflow_dispatch run"
+  REASON="Manual workflow_dispatch run; immutable-safe release tag is $RELEASE_TAG"
 fi
 
 emit() {

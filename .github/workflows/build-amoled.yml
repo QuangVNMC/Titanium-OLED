@@ -145,6 +145,7 @@ jobs:
       AMOLED_TEXT: ${{ inputs.text || '#e3e3e3' }}
       AMOLED_ACCENT: ${{ inputs.accent || '#8ab4f8' }}
       AMOLED_PIN_MATERIAL_YOU: ${{ inputs.pin_material_you }}
+      RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
       # Optional signing secrets. If KEYSTORE_BASE64 is not set, a throwaway
       # key is generated for this run (installable, but not update-stable).
       KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -237,6 +238,7 @@ jobs:
             echo "| Field | Value |"
             echo "| --- | --- |"
             echo "| Titanium release | \`$TITANIUM_TAG\` |"
+            echo "| Release tag | \`$RELEASE_TAG\` |"
             echo "| Variant | \`$VARIANT\` |"
             echo "| Patch bundle | \`$PATCHES_TAG\` base + local \`morphe-saveas-patch/\` bundle (Morphe Desktop \`$MORPHE_DESKTOP_TAG\`) |"
             echo "| Applied patches | \`Titanium AMOLED theme\` (bundled: AMOLED + text contrast/Material You fix + Trending Searches disabled; Related to recent search activity visible + Save As fix) |"
@@ -258,7 +260,7 @@ jobs:
     needs:
       - check
       - build
-    if: needs.check.outputs.publish_release == 'true'
+    if: needs.check.outputs.publish_release == 'true' && needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -274,7 +276,7 @@ jobs:
         run: ls -lh dist
 
       - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.check.outputs.release_tag }}
           name: Titanium AMOLED ${{ needs.check.outputs.version }}
