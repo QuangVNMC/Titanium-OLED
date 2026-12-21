@@ -1,12 +1,16 @@
 name: Build Titanium AMOLED
 
 # Production workflow.
-# - Every day at 06:00 UTC it checks the latest Titanium Browser release and
+# - Every day at 00:00 UTC it checks the latest Titanium Browser release and
 #   skips the build when the GitHub Release for that version already contains
 #   both APKs.
 # - When a new version (or a partial release) is found, it builds both
-#   arm64-v8a and armeabi-v7a with ONLY the "Titanium AMOLED theme" patch from
-#   dh6k/morphe-patches and publishes/updates a GitHub Release.
+#   arm64-v8a and armeabi-v7a with the single bundled "Titanium AMOLED theme"
+#   patch from morphe-saveas-patch/prebuilt (upstream AMOLED rewrite + local
+#   text contrast/Material You fix + disable Trending Searches while keeping
+#   "Related to recent search activity" visible + Save As fix), merged into the downloaded upstream
+#   .mpp at run time by scripts/patch-amoled.sh, and publishes/updates a
+#   GitHub Release.
 # - Manual dispatch builds both variants and publishes unless publish_release
 #   is unchecked. For test builds that never publish, use test-build-amoled.yml.
 
@@ -212,7 +216,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Patch APK with only the Titanium AMOLED theme patch
+      - name: Patch APK (bundled Titanium AMOLED patch)
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -234,8 +238,8 @@ jobs:
             echo "| --- | --- |"
             echo "| Titanium release | \`$TITANIUM_TAG\` |"
             echo "| Variant | \`$VARIANT\` |"
-            echo "| Patch bundle | \`$PATCHES_TAG\` (Morphe Desktop \`$MORPHE_DESKTOP_TAG\`) |"
-            echo "| Applied patches | \`Titanium AMOLED theme\` only |"
+            echo "| Patch bundle | \`$PATCHES_TAG\` base + local \`morphe-saveas-patch/\` bundle (Morphe Desktop \`$MORPHE_DESKTOP_TAG\`) |"
+            echo "| Applied patches | \`Titanium AMOLED theme\` (bundled: AMOLED + text contrast/Material You fix + Trending Searches disabled; Related to recent search activity visible + Save As fix) |"
             echo "| Colors | bg \`$AMOLED_BACKGROUND\`, settings \`$AMOLED_SETTINGS_BACKGROUND\`, surface \`$AMOLED_SURFACE\`, text \`$AMOLED_TEXT\`, accent \`$AMOLED_ACCENT\` |"
             echo "| Output | \`$OUTPUT_NAME\` |"
             echo "| Signed | $SIGNED ($SIGNING_MODE) |"

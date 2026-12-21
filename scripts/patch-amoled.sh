@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 #
-# Patch a Titanium Browser for Android APK with ONLY the Morphe patch
-# "Titanium AMOLED theme" (from dh6k/morphe-patches), using the headless
-# Morphe Desktop CLI, then align and sign the result.
+# Patch a Titanium Browser for Android APK with the single bundled Morphe
+# patch "Titanium AMOLED theme" (upstream AMOLED rewrite + local night text
+# contrast/Material You text fix + disable Related to recent search activity
+# / Trending Searches + Save As fix, merged from morphe-saveas-patch/ into the
+# upstream .mpp at run time), using the headless Morphe Desktop CLI, then align
+# and sign the result.
 #
 # Works locally and in GitHub Actions. See --help for options.
 
 set -euo pipefail
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCH_NAME="Titanium AMOLED theme"
 TITANIUM_PACKAGE="io.github.jqssun.helium"
 TITANIUM_REPO="${TITANIUM_REPO:-jqssun/android-titanium-browser}"
@@ -44,9 +48,14 @@ usage() {
   cat <<'EOF'
 Usage: patch-amoled.sh [options]
 
-Downloads (or uses) a Titanium Browser for Android release APK, applies ONLY
-the Morphe patch "Titanium AMOLED theme" with the headless Morphe Desktop CLI,
-then aligns and signs the APK.
+Downloads (or uses) a Titanium Browser for Android release APK, applies the
+single bundled Morphe patch "Titanium AMOLED theme" (AMOLED theme, text
+contrast/Material You fix, Related/Trending search suppression and Save As fix)
+with the headless Morphe Desktop CLI, then aligns and signs the APK.
+
+The bundled patch classes and extension DEX under morphe-saveas-patch/prebuilt
+replace the upstream AMOLED patch in the downloaded patches-*.mpp at run time;
+the workflow never applies the stock upstream AMOLED patch on its own.
 
 Options:
   --apk PATH                Use a local Titanium APK instead of downloading one
@@ -292,13 +301,25 @@ else:
 PATCHES_TAG="${pr[0]}"
 MPP_NAME="${pr[1]}"
 MPP_URL="${pr[2]}"
-MPP="$WORK_DIR/tools/$MPP_NAME"
-download "$MPP_URL" "$MPP"
+UPSTREAM_MPP="$WORK_DIR/tools/$MPP_NAME"
+download "$MPP_URL" "$UPSTREAM_MPP"
+
+PATCH_NAMES=("$PATCH_NAME")
+MPP="$UPSTREAM_MPP"
+MERGE_SCRIPT="$ROOT_DIR/morphe-saveas-patch/merge-into-mpp.py"
+PREBUILT_DIR="$ROOT_DIR/morphe-saveas-patch/prebuilt"
+[[ -f "$MERGE_SCRIPT" ]] || die "Bundled Morphe patch merger not found: $MERGE_SCRIPT"
+[[ -d "$PREBUILT_DIR" ]] || die "Bundled Morphe patch prebuilt directory not found: $PREBUILT_DIR"
+CUSTOM_MPP="$WORK_DIR/tools/patches-titanium-custom.mpp"
+MERGE_OUTPUT="$(python3 "$MERGE_SCRIPT" --upstream "$UPSTREAM_MPP" --prebuilt "$PREBUILT_DIR" --output "$CUSTOM_MPP")" ||
+  die "Failed to merge the bundled Titanium Morphe patch into the upstream patch bundle"
+log "$MERGE_OUTPUT"
+MPP="$CUSTOM_MPP"
 
 # ---------------------------------------------------------------------------
-# 3. Build an options file that enables ONLY "Titanium AMOLED theme"
+# 3. Build an options file that enables the bundled Titanium AMOLED patch
 # ---------------------------------------------------------------------------
-log "Preparing Morphe options for: $PATCH_NAME"
+log "Preparing Morphe options for: ${PATCH_NAMES[*]}"
 OPTIONS_RAW="$WORK_DIR/options.raw.json"
 OPTIONS_FILE="$WORK_DIR/options.json"
 "$JAVA_BIN" -cp "$MORPHE_JAR" app.morphe.MorpheLauncherKt options-create \
@@ -344,16 +365,21 @@ with open(dst, "w", encoding="utf-8") as handle:
 PY
 
 # ---------------------------------------------------------------------------
-# 4. Run Morphe headless CLI with ONLY the AMOLED patch (--exclusive)
+# 4. Run Morphe headless CLI with the selected patches (--exclusive)
 # ---------------------------------------------------------------------------
 UNSIGNED_APK="$WORK_DIR/patched-unsigned.apk"
 RESULT_JSON="$WORK_DIR/patch-result.json"
 rm -f "$UNSIGNED_APK" "$RESULT_JSON"
 
-log "Applying \"$PATCH_NAME\" to $(basename "$APK_PATH") (this takes ~5-20s)"
+PATCH_ARGS=()
+for patch_name in "${PATCH_NAMES[@]}"; do
+  PATCH_ARGS+=(-e "$patch_name")
+done
+
+log "Applying patches (${PATCH_NAMES[*]}) to $(basename "$APK_PATH") (this takes ~5-20s)"
 if ! "$JAVA_BIN" -Xmx4g -cp "$MORPHE_JAR" app.morphe.MorpheLauncherKt patch \
   -p "$MPP" \
-  -e "$PATCH_NAME" \
+  "${PATCH_ARGS[@]}" \
   --exclusive \
   --unsigned \
   --options-file "$OPTIONS_FILE" \
@@ -364,11 +390,12 @@ if ! "$JAVA_BIN" -Xmx4g -cp "$MORPHE_JAR" app.morphe.MorpheLauncherKt patch \
   die "Morphe patching failed (log: $WORK_DIR/patch.log)"
 fi
 
-python3 - "$RESULT_JSON" "$PATCH_NAME" <<'PY'
+python3 - "$RESULT_JSON" "${PATCH_NAMES[@]}" <<'PY'
 import json
 import sys
 
-path, patch_name = sys.argv[1], sys.argv[2]
+path = sys.argv[1]
+expected = sorted(sys.argv[2:])
 with open(path, encoding="utf-8") as handle:
     result = json.load(handle)
 if not result.get("success"):
@@ -377,11 +404,11 @@ failed = result.get("failedPatches") or []
 applied = result.get("appliedPatches") or []
 if failed:
     sys.exit(f"Patches failed: {failed}")
-if applied != [patch_name]:
-    sys.exit(f"Expected only [{patch_name!r}] to be applied, got {applied!r}")
+if sorted(applied) != expected:
+    sys.exit(f"Expected patches {expected!r} to be applied, got {applied!r}")
 PY
 [[ -s "$UNSIGNED_APK" ]] || die "Morphe did not produce $UNSIGNED_APK"
-log "Patched APK applied patches: [\"$PATCH_NAME\"] only"
+log "Patched APK applied patches: ${PATCH_NAMES[*]}"
 
 # ---------------------------------------------------------------------------
 # 5. Output name, alignment and signing
@@ -495,7 +522,7 @@ cat <<EOF
 Done.
   Titanium Browser : $TITANIUM_TAG ($ASSET_NAME)
   Patch bundle     : $PATCHES_TAG (Morphe Desktop $MD_TAG)
-  Applied patches  : ["$PATCH_NAME"]
+  Applied patches  : ${PATCH_NAMES[*]}
   Output           : $OUTPUT_APK
   Signed           : $SIGNED
 EOF

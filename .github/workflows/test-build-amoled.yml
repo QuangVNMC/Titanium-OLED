@@ -2,7 +2,11 @@ name: Test build Titanium AMOLED (artifact only)
 
 # Test-build workflow.
 # - ONLY runs when manually triggered (no schedule / push trigger).
-# - Builds the selected variant(s) with ONLY the "Titanium AMOLED theme" patch.
+# - Builds the selected variant(s) with the single bundled "Titanium AMOLED theme"
+#   patch from morphe-saveas-patch/prebuilt (AMOLED theme + local text
+#   contrast/Material You fix + disable Trending Searches while keeping
+#   "Related to recent search activity" visible + Save As fix), merged into the downloaded upstream .mpp
+#   at run time by scripts/patch-amoled.sh.
 # - Uploads workflow artifacts only. It never creates or updates a GitHub
 #   Release and has no write permission to repository contents.
 
@@ -178,7 +182,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Patch APK with only the Titanium AMOLED theme patch
+      - name: Patch APK (bundled Titanium AMOLED patch)
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -200,8 +204,8 @@ jobs:
             echo "| --- | --- |"
             echo "| Titanium release | \`$TITANIUM_TAG\` |"
             echo "| Variant | \`$VARIANT\` |"
-            echo "| Patch bundle | \`$PATCHES_TAG\` (Morphe Desktop \`$MORPHE_DESKTOP_TAG\`) |"
-            echo "| Applied patches | \`Titanium AMOLED theme\` only |"
+            echo "| Patch bundle | \`$PATCHES_TAG\` base + local \`morphe-saveas-patch/\` bundle (Morphe Desktop \`$MORPHE_DESKTOP_TAG\`) |"
+            echo "| Applied patches | \`Titanium AMOLED theme\` (bundled: AMOLED + text contrast/Material You fix + Trending Searches disabled; Related to recent search activity visible + Save As fix) |"
             echo "| Colors | bg \`$AMOLED_BACKGROUND\`, settings \`$AMOLED_SETTINGS_BACKGROUND\`, surface \`$AMOLED_SURFACE\`, text \`$AMOLED_TEXT\`, accent \`$AMOLED_ACCENT\` |"
             echo "| Output | \`$OUTPUT_NAME\` |"
             echo "| Signed | $SIGNED ($SIGNING_MODE) |"
